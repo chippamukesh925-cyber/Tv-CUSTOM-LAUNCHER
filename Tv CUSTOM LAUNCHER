@@ -1,0 +1,251 @@
+package com.custom.tvliquid
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.*
+import java.text.SimpleDateFormat
+import java.util.*
+
+class MainActivity : Activity() {
+
+    private lateinit var islandContainer: LinearLayout
+    private lateinit var islandText: TextView
+    private lateinit var greetingText: TextView
+    private lateinit var clockText: TextView
+    private lateinit var ramText: TextView
+    private lateinit var recentAppsBar: LinearLayout
+    private val activeApps = mutableListOf<String>()
+    private val handler = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#0D1117"))
+        }
+
+        // 1. Dynamic Island (Top Center — Always Stays)
+        islandContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(36, 14, 36, 14)
+            background = glassBackground(Color.parseColor("#CC111827"), 60f, Color.parseColor("#44FFFFFF"))
+            elevation = 20f
+        }
+        islandText = TextView(this).apply {
+            text = "• Dynamic Island Ready"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+        }
+        islandContainer.addView(islandText)
+        val islandParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = 28 }
+        root.addView(islandContainer, islandParams)
+
+        // 2. Center Greeting + Depth Clock
+        val centerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        greetingText = TextView(this).apply {
+            textSize = 22f
+            setTextColor(Color.parseColor("#CCFFFFFF"))
+        }
+        clockText = TextView(this).apply {
+            textSize = 86f
+            setTextColor(Color.WHITE)
+            setShadowLayer(25f, 0f, 8f, Color.parseColor("#88000000"))
+        }
+        ramText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.parseColor("#99FFFFFF"))
+            setPadding(0, 8, 0, 0)
+        }
+        centerBox.addView(greetingText)
+        centerBox.addView(clockText)
+        centerBox.addView(ramText)
+        val centerParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        )
+        root.addView(centerBox, centerParams)
+
+        // 3. Bottom Liquid Glass Dock + Recent Apps + RAM Cleaner
+        val bottomArea = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(24, 16, 24, 16)
+            background = glassBackground(Color.parseColor("#33FFFFFF"), 38f, Color.parseColor("#55FFFFFF"))
+        }
+
+        recentAppsBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 12)
+        }
+
+        val dockRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val apps = listOf(
+            "YouTube" to "com.google.android.youtube.tv",
+            "Settings" to "com.android.tv.settings",
+            "Clear RAM" to "ACTION_CLEAR_RAM"
+        )
+
+        for ((name, pkg) in apps) {
+            val btn = Button(this).apply {
+                text = name
+                setTextColor(Color.WHITE)
+                background = glassBackground(Color.parseColor("#44FFFFFF"), 24f, Color.parseColor("#66FFFFFF"))
+                setPadding(28, 16, 28, 16)
+                isFocusable = true
+                setOnFocusChangeListener { v, hasFocus ->
+                    val scale = if (hasFocus) 1.12f else 1.0f
+                    v.animate().scaleX(scale).scaleY(scale)
+                        .setDuration(150).setInterpolator(DecelerateInterpolator()).start()
+                }
+                setOnClickListener {
+                    if (pkg == "ACTION_CLEAR_RAM") {
+                        clearRamAndSyncIsland()
+                    } else {
+                        openApp(name, pkg)
+                    }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(12, 0, 12, 0) }
+            dockRow.addView(btn, lp)
+        }
+
+        bottomArea.addView(recentAppsBar)
+        bottomArea.addView(dockRow)
+
+        val bottomParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        ).apply { bottomMargin = 36 }
+        root.addView(bottomArea, bottomParams)
+
+        setContentView(root)
+        registerVolumeListener()
+        startClockLoop()
+    }
+
+    private fun openApp(name: String, pkg: String) {
+        if (!activeApps.contains(name)) activeApps.add(name)
+        refreshRecentAndIsland("Opening $name...")
+        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+        if (launchIntent != null) startActivity(launchIntent)
+    }
+
+    private fun clearRamAndSyncIsland() {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        for (proc in am.runningAppProcesses ?: emptyList()) {
+            if (proc.processName != packageName) {
+                am.killBackgroundProcesses(proc.processName)
+            }
+        }
+        activeApps.clear()
+        refreshRecentAndIsland("RAM Cleared • Island Synced")
+    }
+
+    private fun refreshRecentAndIsland(tempMessage: String? = null) {
+        recentAppsBar.removeAllViews()
+        for (appName in activeApps.toList()) {
+            val chip = Button(this).apply {
+                text = "$appName ✕"
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                background = glassBackground(Color.parseColor("#55EF4444"), 20f, Color.TRANSPARENT)
+                setOnClickListener {
+                    activeApps.remove(appName)
+                    refreshRecentAndIsland("Removed $appName")
+                }
+            }
+            recentAppsBar.addView(chip)
+        }
+
+        islandText.text = when {
+            tempMessage != null -> tempMessage
+            activeApps.isNotEmpty() -> "Active: ${activeApps.joinToString(" • ")}"
+            else -> "• Dynamic Island Idle"
+        }
+
+        islandContainer.animate().scaleX(1.08f).scaleY(1.08f).setDuration(140)
+            .withEndAction {
+                islandContainer.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+            }.start()
+
+        if (tempMessage != null) {
+            handler.postDelayed({
+                islandText.text = if (activeApps.isNotEmpty())
+                    "Active: ${activeApps.joinToString(" • ")}"
+                else "• Dynamic Island Idle"
+            }, 2200)
+        }
+    }
+
+    private fun registerVolumeListener() {
+        val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        registerReceiver(object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                val vol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                refreshRecentAndIsland("🔊 Volume: ${(vol * 100) / max}%")
+            }
+        }, filter)
+    }
+
+    private fun startClockLoop() {
+        handler.post(object : Runnable {
+            override fun run() {
+                val cal = Calendar.getInstance()
+                val hour = cal.get(Calendar.HOUR_OF_DAY)
+                greetingText.text = when (hour) {
+                    in 5..11 -> "Good Morning"
+                    in 12..16 -> "Good Afternoon"
+                    in 17..20 -> "Good Evening"
+                    else -> "Good Night"
+                }
+                clockText.text = SimpleDateFormat("HH:mm", Locale.getDefault()).format(cal.time)
+                val mi = ActivityManager.MemoryInfo()
+                (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
+                val freeMb = mi.availMem / (1024 * 1024)
+                ramText.text = "Free RAM: ${freeMb} MB"
+                handler.postDelayed(this, 1000)
+            }
+        })
+    }
+
+    private fun glassBackground(fillColor: Int, radius: Float, strokeColor: Int) =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radius
+            setColor(fillColor)
+            if (strokeColor != Color.TRANSPARENT) setStroke(2, strokeColor)
+        }
+}
